@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Papas Radio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="referrer" content="no-referrer">
+<!-- Absichtlich KEIN apple-mobile-web-app-capable: Unter iOS 12 stoppt der Ton
+     solcher Vollbild-Web-Apps, sobald man den Bildschirm sperrt. In Safari läuft er weiter. -->
+<meta name="apple-mobile-web-app-title" content="Papas Radio">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="apple-touch-icon.png">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#f4f1ea;color:#1d2a33;font:18px/1.35 -apple-system,Helvetica,Arial,sans-serif;padding-bottom:170px}
+button,input{font:inherit;color:inherit;border-radius:0;-webkit-appearance:none;appearance:none}
+button{border:0;background:none;text-align:left;cursor:pointer}
+nav{position:-webkit-sticky;position:sticky;top:0;z-index:2;display:flex;background:#17414f}
+nav button{flex:1;padding:15px 2px;text-align:center;color:#cfe0e4;font-size:17px;border-bottom:4px solid transparent}
+nav button.on{color:#fff;font-weight:600;border-color:#f2b441}
+main{padding:14px 12px}
+h1{font-size:24px;line-height:1.2;margin:4px 0 10px}
+.field{display:block;width:100%;height:50px;padding:0 12px;margin-bottom:12px;border:2px solid #9fb0b4;border-radius:8px;background:#fff}
+.row{display:flex;align-items:center;background:#fff;border-radius:8px;margin-bottom:8px;overflow:hidden}
+.row.now{background:#fdebc6}
+.go{flex:1;min-width:0;display:flex;align-items:center;min-height:68px;padding:8px}
+.go img{width:54px;height:54px;margin-right:12px;border-radius:5px;background:#d9dfdf;flex:none}
+.t{display:block;min-width:0;overflow-wrap:break-word;word-wrap:break-word;font-weight:600}
+.t small{display:block;font-size:15px;font-weight:400;color:#53636b}
+.star{flex:none;width:54px;height:68px;text-align:center;font-size:28px;color:#99a5a9}
+.star.on{color:#c07c00}
+.big{display:block;width:100%;padding:14px;margin:8px 0;border-radius:8px;background:#17414f;color:#fff;text-align:center;font-weight:600}
+.plain{padding:10px 0;margin-bottom:4px;color:#17607a;font-weight:600}
+.msg{padding:18px 4px;color:#53636b}
+#player{position:fixed;left:0;right:0;bottom:0;z-index:3;background:#17414f;color:#fff;padding:10px 12px 12px}
+#player[hidden]{display:none}
+#title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+#state{font-size:15px;color:#cfe0e4;display:flex;justify-content:space-between}
+#seek{display:block;width:100%;height:28px;margin:2px 0;background:transparent}
+#seek::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:#7f9da5}
+#seek::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:13px;background:#f2b441}
+.ctl{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
+.ctl button{width:62px;height:54px;border-radius:8px;text-align:center;background:#25586a;font-size:16px}
+.ctl #play{width:88px;background:#f2b441;color:#1d2a33;font-weight:700}
+.live .ep{visibility:hidden}.live #seek{display:none}
+footer{padding:12px;font-size:14px;color:#53636b}
+</style>
+</head>
+<body>
+<nav>
+  <button data-tab="radio">Radio</button>
+  <button data-tab="search">Suche</button>
+  <button data-tab="fav">Favoriten</button>
+</nav>
+<main id="main"></main>
+<footer>Private, inoffizielle App. Inhalte: ARD Sounds.</footer>
+<div id="player" hidden>
+  <div id="title"></div>
+  <div id="state"><span id="info"></span><span id="time"></span></div>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+  <div class="ctl">
+    <button id="back" class="ep" aria-label="30 Sekunden zurück">−30 s</button>
+    <button id="play">Pause</button>
+    <button id="fwd" class="ep" aria-label="30 Sekunden vor">+30 s</button>
+    <button id="sleep" aria-label="Einschlaf-Timer">Timer</button>
+  </div>
+</div>
+<audio id="audio" preload="none"></audio>
+<script>
+/* Bewusst altes JavaScript (ES5), damit es in Safari 12 läuft. */
+(function () {
+  'use strict';
+  var API = 'https://api.ardaudiothek.de/graphql';
+  var PAGE = 20;
+  var IMG = ' image { url url1X1 } ';
+  var AUDIO = ' audioList { href audioCodec audioBitrate } ';
+  var Q = {
+    radio: '{ permanentLivestreams(first: 500) { nodes { coreId title publicationService { title }' + IMG + AUDIO + '} } }',
+    search: 'query($q: String, $n: Int) { search(query: $q, limit: $n) { shows { nodes { coreId title publicationService { title }' + IMG + '} } } }',
+    show: 'query($id: ID!, $n: Int, $o: Int) { show(id: $id) { title items(first: $n, offset: $o, orderBy: PUBLISH_DATE_DESC, filter: { isPublished: { equalTo: true } }) { totalCount nodes { coreId title duration publishDate' + AUDIO + '} } } }'
+  };
+
+  function $(id) { return document.getElementById(id); }
+  var main = $('main'), audio = $('audio'), seek = $('seek');
+  var view = 0, stations = null, current = null, dragging = false, sleepAt = 0, sleepTimer = null;
+
+  function load(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; }
+  }
+  function save(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  }
+  var favs = load('favs', []), pos = load('pos', {}), lastQuery = '';
+
+  function api(query, variables, ok, fail) {
+    var x = new XMLHttpRequest();
+    x.open('GET', API + '?query=' + encodeURIComponent(query) +
+      '&variables=' + encodeURIComponent(JSON.stringify(variables || {})));
+    x.timeout = 25000;
+    x.onload = function () {
+      var r = null;
+      try { r = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200 && r && r.data) ok(r.data); else fail();
+    };
+    x.onerror = x.ontimeout = fail;
+    x.send();
+  }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function clear() { main.innerHTML = ''; window.scrollTo(0, 0); return ++view; }
+  function message(text) { var m = el('p', 'msg', text); main.appendChild(m); return m; }
+  function button(text, cls, fn) {
+    var b = el('button', cls, text); b.onclick = fn; main.appendChild(b); return b;
+  }
+  function failed(m, retry) {
+    m.textContent = 'Das hat nicht geklappt. Bitte Internetverbindung prüfen.';
+    button('Nochmal versuchen', 'big', retry);
+  }
+
+  function pic(node) {
+    var i = node.image || {}, u = i.url1X1 || i.url || '';
+    return u.replace('{width}', '160');
+  }
+  /* MP3 zuerst, dann AAC: beides spielt iOS 12 sicher ab. */
+  function stream(node) {
+    var best = '', score = -1;
+    (node.audioList || []).forEach(function (a) {
+      if (!a || !a.href) return;
+      var s = /mp3|mpeg/i.test(a.audioCodec + ' ' + a.href) ? 3 : /aac|mp4|m4a|m3u8/i.test(a.audioCodec + ' ' + a.href) ? 2 : 1;
+      if (s > score) { score = s; best = a.href; }
+    });
+    return best.replace(/^(http:)?\/\//, 'https://');
+  }
+  function clock(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+    return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function favIndex(id) {
+    for (var i = 0; i < favs.length; i++) if (favs[i].id === id) return i;
+    return -1;
+  }
+  function row(item, sub, open) {
+    var r = el('div', 'row' + (current && current.id === item.id ? ' now' : ''));
+    r.setAttribute('data-id', item.id);
+    var b = el('button', 'go'), t = el('span', 't', item.title);
+    if (item.img) {
+      var p = el('img'); p.alt = ''; p.src = item.img;
+      p.onerror = function () { p.style.visibility = 'hidden'; };
+      b.appendChild(p);
+    }
+    if (sub) t.appendChild(el('small', '', sub));
+    b.appendChild(t); b.onclick = open; r.appendChild(b);
+    if (item.kind !== 'episode') {
+      var s = el('button', 'star');
+      var paint = function () {
+        var on = favIndex(item.id) >= 0;
+        s.className = 'star' + (on ? ' on' : '');
+        s.textContent = on ? '★' : '☆';
+        s.setAttribute('aria-label', on ? 'Favorit entfernen' : 'Als Favorit merken');
+      };
+      s.onclick = function () {
+        var i = favIndex(item.id);
+        if (i >= 0) favs.splice(i, 1); else favs.push(item);
+        save('favs', favs); paint();
+      };
+      paint(); r.appendChild(s);
+    }
+    main.appendChild(r);
+    return r;
+  }
+  function openItem(item, back) {
+    return function () { if (item.kind === 'show') showPage(item, back); else play(item); };
+  }
+
+  function tab(name) {
+    [].forEach.call(document.querySelectorAll('nav button'), function (b) {
+      b.className = b.getAttribute('data-tab') === name ? 'on' : '';
+    });
+    ({ radio: radioPage, search: searchPage, fav: favPage })[name]();
+  }
+
+  function radioPage() {
+    var v = clear();
+    if (!stations) {
+      var m = message('Sender werden geladen …');
+      api(Q.radio, null, function (d) {
+        stations = d.permanentLivestreams.nodes.map(function (n) {
+          return { id: n.coreId, kind: 'live', title: n.title, img: pic(n), url: stream(n),
+            sub: n.publicationService ? n.publicationService.title : '' };
+        }).filter(function (s) { return s.url; }).sort(function (a, b) { return a.title.localeCompare(b.title); });
+        if (v === view) radioPage();
+      }, function () { if (v === view) failed(m, radioPage); });
+      return;
+    }
+    var f = el('input', 'field'); f.placeholder = 'Sender suchen, z. B. WDR';
+    f.setAttribute('autocorrect', 'off');
+    main.appendChild(f);
+    var rows = stations.map(function (s) {
+      return { r: row(s, s.sub === s.title ? '' : s.sub, openItem(s)), k: (s.title + ' ' + s.sub).toLowerCase() };
+    });
+    f.oninput = function () {
+      var q = f.value.trim().toLowerCase();
+      rows.forEach(function (o) { o.r.style.display = o.k.indexOf(q) < 0 ? 'none' : ''; });
+    };
+  }
+
+  function searchPage() {
+    clear();
+    var form = el('form'), f = el('input', 'field'); form.action = '#';
+    f.type = 'search'; f.placeholder = 'Podcast oder Hörspiel'; f.value = lastQuery;
+    form.appendChild(f); main.appendChild(form);
+    button('Suchen', 'big', run);
+    form.onsubmit = function (e) { e.preventDefault(); f.blur(); run(); };
+    if (lastQuery) run();
+    function run() {
+      var q = f.value.trim(); if (!q) return;
+      lastQuery = q;
+      while (main.children.length > 2) main.removeChild(main.lastChild);
+      var v = ++view, m = message('Suche läuft …');
+      api(Q.search, { q: q, n: 30 }, function (d) {
+        if (v !== view) return;
+        var nodes = d.search && d.search.shows ? d.search.shows.nodes : [];
+        if (!nodes.length) { m.textContent = 'Nichts gefunden.'; return; }
+        main.removeChild(m);
+        nodes.forEach(function (n) {
+          var s = { id: n.coreId, kind: 'show', title: n.title, img: pic(n),
+            sub: n.publicationService ? n.publicationService.title : '' };
+          row(s, s.sub, openItem(s, 'search'));
+        });
+      }, function () { if (v === view) failed(m, run); });
+    }
+  }
+
+  function favPage() {
+    clear();
+    if (!favs.length) message('Noch keine Favoriten. Tippe bei einem Sender oder Podcast auf den Stern ☆.');
+    favs.forEach(function (s) { row(s, s.kind === 'live' ? 'Radio' : s.sub, openItem(s, 'fav')); });
+  }
+
+  function showPage(show, back) {
+    clear();
+    button('‹ Zurück', 'plain', function () { tab(back || 'search'); });
+    main.appendChild(el('h1', '', show.title));
+    more(0);
+    function more(offset) {
+      var v = view, m = message('Folgen werden geladen …');
+      api(Q.show, { id: show.id, n: PAGE, o: offset }, function (d) {
+        if (v !== view) return;
+        main.removeChild(m);
+        var items = d.show ? d.show.items : { nodes: [], totalCount: 0 };
+        if (!items.nodes.length && !offset) message('Keine Folgen gefunden.');
+        items.nodes.forEach(function (n) {
+          var ep = { id: n.coreId, kind: 'episode', title: n.title, sub: show.title, url: stream(n) };
+          var info = [];
+          if (n.publishDate) info.push(n.publishDate.slice(0, 10).split('-').reverse().join('.'));
+          if (n.duration) info.push(Math.max(1, Math.round(n.duration / 60)) + ' Min.');
+          if (pos[ep.id]) info.push('weiter ab ' + clock(pos[ep.id]));
+          if (!ep.url) info.push('nicht verfügbar');
+          row(ep, info.join(' · '), openItem(ep));
+        });
+        if (offset + PAGE < items.totalCount && items.nodes.length) {
+          var b = button('Weitere Folgen', 'big', function () { main.removeChild(b); more(offset + PAGE); });
+        }
+      }, function () {
+        if (v === view) failed(m, function () { showPage(show, back); });
+      });
+    }
+  }
+
+  /* ---- Wiedergabe ---- */
+  function info(t) { $('info').textContent = t; }
+  function start() {
+    var p = audio.play();
+    if (p && p.catch) p.catch(function () {});
+  }
+  function play(item) {
+    if (!item.url) return;
+    remember();
+    current = item;
+    $('player').hidden = false;
+    $('player').className = item.kind === 'live' ? 'live' : '';
+    $('title').textContent = item.title;
+    $('time').textContent = ''; seek.value = 0;
+    document.title = item.title; /* erscheint auf dem Sperrbildschirm */
+    info('Lädt …');
+    audio.src = item.url;
+    start();
+    [].forEach.call(document.querySelectorAll('.row'), function (r) {
+      r.className = 'row' + (r.getAttribute('data-id') === item.id ? ' now' : '');
+    });
+  }
+  function remember() {
+    if (!current || current.kind !== 'episode' || !(audio.currentTime > 10)) return;
+    pos[current.id] = Math.floor(audio.currentTime);
+    save('pos', pos);
+  }
+  function toggle() {
+    if (!current) return;
+    if (!audio.paused) { audio.pause(); return; }
+    /* Radio neu verbinden, sonst läuft der alte Puffer weiter. */
+    if (current.kind === 'live' || audio.error) { info('Lädt …'); play(current); } else start();
+  }
+  function jump(d) {
+    if (isFinite(audio.duration)) audio.currentTime = Math.min(audio.duration - 1, Math.max(0, audio.currentTime + d));
+  }
+  function buttonState() { $('play').textContent = audio.paused ? 'Hören' : 'Pause'; }
+
+  audio.addEventListener('loadedmetadata', function () {
+    var p = current && current.kind === 'episode' && pos[current.id];
+    if (p && p < audio.duration - 15) audio.currentTime = p;
+  });
+  audio.addEventListener('playing', function () { info(current.kind === 'live' ? 'Live' : current.sub); buttonState(); });
+  audio.addEventListener('waiting', function () { info('Lädt …'); });
+  audio.addEventListener('play', buttonState);
+  audio.addEventListener('pause', function () { buttonState(); remember(); info('Pause'); });
+  audio.addEventListener('error', function () { info('Wiedergabe nicht möglich'); $('play').textContent = 'Hören'; });
+  audio.addEventListener('ended', function () { if (current) { delete pos[current.id]; save('pos', pos); } });
+  var lastSave = 0;
+  audio.addEventListener('timeupdate', function () {
+    if (!current || current.kind === 'live' || !isFinite(audio.duration)) return;
+    if (!dragging) {
+      seek.value = Math.round(1000 * audio.currentTime / audio.duration);
+      $('time').textContent = clock(audio.currentTime) + ' / ' + clock(audio.duration);
+    }
+    if (Date.now() - lastSave > 10000) { lastSave = Date.now(); remember(); }
+  });
+  seek.addEventListener('input', function () { dragging = true; });
+  seek.addEventListener('change', function () {
+    dragging = false;
+    if (isFinite(audio.duration)) audio.currentTime = audio.duration * seek.value / 1000;
+  });
+  window.addEventListener('pagehide', remember);
+
+  $('play').onclick = toggle;
+  $('back').onclick = function () { jump(-30); };
+  $('fwd').onclick = function () { jump(30); };
+  /* Timer: aus -> 15 -> 30 -> 60 Minuten -> aus */
+  var steps = [0, 15, 30, 60], step = 0;
+  $('sleep').onclick = function () {
+    step = (step + 1) % steps.length;
+    sleepAt = steps[step] ? Date.now() + steps[step] * 60000 : 0;
+    $('sleep').textContent = steps[step] ? steps[step] + ' min' : 'Timer';
+  };
+  function checkSleep() {
+    if (sleepAt && Date.now() >= sleepAt) {
+      sleepAt = 0; step = 0; $('sleep').textContent = 'Timer'; audio.pause();
+    }
+  }
+  setInterval(checkSleep, 5000);
+  audio.addEventListener('timeupdate', checkSleep);
+
+  [].forEach.call(document.querySelectorAll('nav button'), function (b) {
+    b.onclick = function () { tab(b.getAttribute('data-tab')); };
+  });
+  tab(favs.length ? 'fav' : 'radio');
+})();
+</script>
+</body>
+</html>
