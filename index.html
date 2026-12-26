@@ -17,7 +17,7 @@ body{margin:0;background:#f4f1ea;color:#1d2a33;font:18px/1.35 -apple-system,Helv
 button,input{font:inherit;color:inherit;border-radius:0;-webkit-appearance:none;appearance:none}
 button{border:0;background:none;text-align:left;cursor:pointer}
 nav{position:-webkit-sticky;position:sticky;top:0;z-index:2;display:flex;background:#17414f}
-nav button{flex:1;padding:15px 2px;text-align:center;color:#cfe0e4;font-size:17px;border-bottom:4px solid transparent}
+nav button{flex:1;padding:15px 2px;text-align:center;color:#cfe0e4;font-size:16px;border-bottom:4px solid transparent}
 nav button.on{color:#fff;font-weight:600;border-color:#f2b441}
 main{padding:14px 12px}
 h1{font-size:24px;line-height:1.2;margin:4px 0 10px}
@@ -33,6 +33,9 @@ h1{font-size:24px;line-height:1.2;margin:4px 0 10px}
 .big{display:block;width:100%;padding:14px;margin:8px 0;border-radius:8px;background:#17414f;color:#fff;text-align:center;font-weight:600}
 .plain{padding:10px 0;margin-bottom:4px;color:#17607a;font-weight:600}
 .msg{padding:18px 4px;color:#53636b}
+.home{background:#fff;border-radius:12px;padding:18px 16px;text-align:center}
+.home img{display:block;width:170px;height:170px;margin:0 auto 14px;border-radius:10px;background:#d9dfdf}
+.home .big{margin:12px 0 0;padding:18px;font-size:22px;background:#f2b441;color:#1d2a33}
 #player{position:fixed;left:0;right:0;bottom:0;z-index:3;background:#17414f;color:#fff;padding:10px 12px 12px}
 #player[hidden]{display:none}
 #title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
@@ -49,6 +52,7 @@ footer{padding:12px;font-size:14px;color:#53636b}
 </head>
 <body>
 <nav>
+  <button data-tab="home">Home</button>
   <button data-tab="radio">Radio</button>
   <button data-tab="search">Suche</button>
   <button data-tab="fav">Favoriten</button>
@@ -79,6 +83,14 @@ footer{padding:12px;font-size:14px;color:#53636b}
     radio: '{ permanentLivestreams(first: 500) { nodes { coreId title publicationService { title }' + IMG + AUDIO + '} } }',
     search: 'query($q: String, $n: Int) { search(query: $q, limit: $n) { shows { nodes { coreId title publicationService { title }' + IMG + '} } } }',
     show: 'query($id: ID!, $n: Int, $o: Int) { show(id: $id) { title items(first: $n, offset: $o, orderBy: PUBLISH_DATE_DESC, filter: { isPublished: { equalTo: true } }) { totalCount nodes { coreId title duration publishDate' + AUDIO + '} } } }'
+  };
+
+  /* Fester Sender der Startseite. Steht hier komplett, damit er auch ohne Senderliste sofort da ist. */
+  var HOME = {
+    id: 'urn:ard:permanent-livestream:7b28e76ec4c2959c', kind: 'live',
+    title: 'MDR Schlagerwelt', sub: 'ARD Schlagerwelt',
+    img: 'https://api.ardmediathek.de/image-service/images/urn:ard:image:ff6aa3d83d6a1b09?w=320&ch=9749059dbff06aa9',
+    url: 'https://mdr-990801-0.sslcast.mdr.de/mdr/990801/0/mp3/high/stream.mp3'
   };
 
   function $(id) { return document.getElementById(id); }
@@ -184,7 +196,28 @@ footer{padding:12px;font-size:14px;color:#53636b}
     [].forEach.call(document.querySelectorAll('nav button'), function (b) {
       b.className = b.getAttribute('data-tab') === name ? 'on' : '';
     });
-    ({ radio: radioPage, search: searchPage, fav: favPage })[name]();
+    ({ home: homePage, radio: radioPage, search: searchPage, fav: favPage })[name]();
+  }
+
+  function homePage() {
+    clear();
+    var card = el('div', 'home'), p = el('img');
+    p.alt = ''; p.src = HOME.img;
+    p.onerror = function () { p.style.display = 'none'; };
+    card.appendChild(p);
+    card.appendChild(el('h1', '', HOME.title));
+    var b = el('button', 'big'); b.id = 'homeplay';
+    b.onclick = function () { if (current && current.id === HOME.id) toggle(); else play(HOME); };
+    card.appendChild(b);
+    main.appendChild(card);
+    buttonState();
+  }
+  /* Falls die ARD die Adresse des Streams ändert, die neue übernehmen. */
+  function refreshHome() {
+    api('query($id: String!) { permanentLivestreamByCoreId(coreId: $id) {' + AUDIO + '} }', { id: HOME.id }, function (d) {
+      var n = d.permanentLivestreamByCoreId;
+      HOME.url = (n && stream(n)) || HOME.url;
+    }, function () {});
   }
 
   function radioPage() {
@@ -311,7 +344,11 @@ footer{padding:12px;font-size:14px;color:#53636b}
   function jump(d) {
     if (isFinite(audio.duration)) audio.currentTime = Math.min(audio.duration - 1, Math.max(0, audio.currentTime + d));
   }
-  function buttonState() { $('play').textContent = audio.paused ? 'Hören' : 'Pause'; }
+  function buttonState() {
+    var h = $('homeplay');
+    $('play').textContent = audio.paused ? 'Hören' : 'Pause';
+    if (h) h.textContent = current && current.id === HOME.id && !audio.paused ? 'Pause' : 'Hören';
+  }
 
   audio.addEventListener('loadedmetadata', function () {
     var p = current && current.kind === 'episode' && pos[current.id];
@@ -321,7 +358,7 @@ footer{padding:12px;font-size:14px;color:#53636b}
   audio.addEventListener('waiting', function () { info('Lädt …'); });
   audio.addEventListener('play', buttonState);
   audio.addEventListener('pause', function () { buttonState(); remember(); info('Pause'); });
-  audio.addEventListener('error', function () { info('Wiedergabe nicht möglich'); $('play').textContent = 'Hören'; });
+  audio.addEventListener('error', function () { info('Wiedergabe nicht möglich'); buttonState(); $('play').textContent = 'Hören'; if ($('homeplay')) $('homeplay').textContent = 'Hören'; });
   audio.addEventListener('ended', function () { if (current) { delete pos[current.id]; save('pos', pos); } });
   var lastSave = 0;
   audio.addEventListener('timeupdate', function () {
@@ -360,7 +397,8 @@ footer{padding:12px;font-size:14px;color:#53636b}
   [].forEach.call(document.querySelectorAll('nav button'), function (b) {
     b.onclick = function () { tab(b.getAttribute('data-tab')); };
   });
-  tab(favs.length ? 'fav' : 'radio');
+  refreshHome();
+  tab('home');
 })();
 </script>
 </body>
